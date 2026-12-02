@@ -9,14 +9,9 @@ import (
 	"github.com/Code-Sphere-Development/HomeSphere/sdk/go/pluginsdk"
 )
 
-// capKeys are the capabilities that have a state (the buttons are only
-// available or not).
+// stateKeys are the capabilities that have a state.
 func (rt *tvRT) stateKeys() []string {
-	keys := []string{"player", "mute", "source", "channel", "app", "nowplaying", "ambilight", "ambilight_style", "model", "software", "api"}
-	for _, k := range keyButtons {
-		keys = append(keys, k.key)
-	}
-	return keys
+	return []string{"player", "ambilight", "ambilight_style", "model", "software", "api"}
 }
 
 // setOffline marks everything unavailable with a reason; online says false.
@@ -258,7 +253,6 @@ func (h *handler) publish(rt *tvRT, o *obs) {
 	if o.power != "On" {
 		rt.state = "standby"
 		h.put(rt, "player", pluginsdk.Available, "", map[string]any{"on": false})
-		h.put(rt, "nowplaying", pluginsdk.Available, "", map[string]any{"value": ""})
 		return
 	}
 	rt.state = "on"
@@ -268,17 +262,15 @@ func (h *handler) publish(rt *tvRT, o *obs) {
 		if o.vol.ok {
 			player["volume"] = volumePercent(*o.vol)
 		}
-		h.put(rt, "mute", pluginsdk.Available, "", map[string]any{"on": o.vol.muted})
+		player["muted"] = o.vol.muted
 	}
+	h.publishActivity(rt, o, player)
 	h.put(rt, "player", pluginsdk.Available, "", player)
-	for _, k := range keyButtons {
-		h.put(rt, k.key, pluginsdk.Available, "", nil)
-	}
-	h.publishActivity(rt, o)
 }
 
-// publishActivity reports source, channel, app, now playing and Ambilight.
-func (h *handler) publishActivity(rt *tvRT, o *obs) {
+// publishActivity adds source and media_title to the player state and reports
+// Ambilight.
+func (h *handler) publishActivity(rt *tvRT, o *obs, player map[string]any) {
 	playTV := !o.appKnown || o.appPkg == playTVPackage
 	now := ""
 	switch {
@@ -286,10 +278,8 @@ func (h *handler) publishActivity(rt *tvRT, o *obs) {
 		for _, s := range rt.lists.sources {
 			if s.ID == o.srcID {
 				now = s.Label
+				player["source"] = s.Label
 			}
-		}
-		if o.srcID != "" {
-			h.put(rt, "source", pluginsdk.Available, "", map[string]any{"option": o.srcID})
 		}
 		if o.srcID == "tv" || o.srcID == "" {
 			now = firstNonEmpty(channelLabel(rt.lists.channels, o.chanID), now)
@@ -303,17 +293,9 @@ func (h *handler) publishActivity(rt *tvRT, o *obs) {
 			}
 		}
 	}
-	if o.chanKnown && playTV {
-		h.put(rt, "channel", pluginsdk.Available, "", map[string]any{"option": o.chanID})
+	if now != "" {
+		player["media_title"] = now
 	}
-	if o.appKnown {
-		for _, a := range rt.lists.apps {
-			if a.ID == o.appID {
-				h.put(rt, "app", pluginsdk.Available, "", map[string]any{"option": o.appID})
-			}
-		}
-	}
-	h.put(rt, "nowplaying", pluginsdk.Available, "", map[string]any{"value": now})
 	if o.ambilight != nil {
 		h.put(rt, "ambilight", pluginsdk.Available, "", map[string]any{"on": *o.ambilight})
 		if o.style != "" {

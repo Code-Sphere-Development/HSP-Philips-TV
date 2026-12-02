@@ -70,19 +70,17 @@ func TestOldAPIWithoutPairing(t *testing.T) {
 		id = k
 	}
 	h.pollAll(ctx)
-	if s := out.st(id + "/source"); s.json != `{"option":"hdmi1"}` {
-		t.Errorf("source %+v", s)
-	}
-	if s := out.st(id + "/player"); s.json != `{"on":true,"volume":50}` {
+	if s := out.st(id + "/player"); s.json != `{"media_title":"HDMI 1","muted":false,"on":true,"source":"HDMI 1","volume":50}` {
 		t.Errorf("player %+v", s)
 	}
-	if s := out.st(id + "/nowplaying"); s.json != `{"value":"HDMI 1"}` {
-		t.Errorf("nowplaying %+v", s)
+	pa := out.devices[id].Capabilities[0].Attributes
+	if got := strings.Join(pa["supported_commands"].([]string), ","); got != "mute,select_source,play_media,send_key" {
+		t.Errorf("supported_commands %s", got)
 	}
 	if d := out.devices[id]; d.Name != "Flur" {
 		t.Errorf("name %q", d.Name)
 	}
-	if err := h.Command(ctx, id+"/source", "select_option", map[string]any{"option": "tv"}); err != nil {
+	if err := h.Command(ctx, id+"/player", "select_source", map[string]any{"source": "Watch TV"}); err != nil {
 		t.Error(err)
 	}
 	if err := h.Command(ctx, id+"/player", "turn_on", nil); codeOf(err) != "unsupported" {

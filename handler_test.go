@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -85,7 +86,7 @@ func TestPairingFlowAndPersistence(t *testing.T) {
 		t.Errorf("before the first poll: %+v", s)
 	}
 	h2.pollAll(context.Background())
-	if s := out2.st(id + "/player"); s.avail != pluginsdk.Available || s.json != `{"on":true,"volume":33}` {
+	if s := out2.st(id + "/player"); s.avail != pluginsdk.Available || s.json != `{"media_title":"ZDF","muted":false,"on":true,"volume":33}` {
 		t.Errorf("player %+v", s)
 	}
 }
@@ -153,10 +154,7 @@ func TestStatesAndMappings(t *testing.T) {
 	id := pairFake(t, h)
 	h.pollAll(context.Background())
 	want := map[string]string{
-		"/player":          `{"on":true,"volume":33}`,
-		"/mute":            `{"on":false}`,
-		"/channel":         `{"option":"2"}`,
-		"/nowplaying":      `{"value":"ZDF"}`,
+		"/player":          `{"media_title":"ZDF","muted":false,"on":true,"volume":33}`,
 		"/ambilight":       `{"on":false}`,
 		"/ambilight_style": `{"option":"FOLLOW_VIDEO/STANDARD"}`,
 		"/online":          `{"on":true}`,
@@ -173,24 +171,33 @@ func TestStatesAndMappings(t *testing.T) {
 	for _, c := range d.Capabilities {
 		caps[c.Key] = c
 	}
-	for _, k := range []string{"player", "mute", "channel", "app", "ambilight", "ambilight_style", "nowplaying", "key_home", "key_confirm", "model"} {
+	for _, k := range []string{"player", "ambilight", "ambilight_style", "model"} {
 		if _, ok := caps[k]; !ok {
 			t.Errorf("capability %s missing", k)
 		}
 	}
-	if _, ok := caps["source"]; ok {
-		t.Error("source select without old API")
+	for _, k := range []string{"source", "channel", "app", "mute", "nowplaying", "key_home"} {
+		if _, ok := caps[k]; ok {
+			t.Errorf("capability %s should be gone", k)
+		}
 	}
 	if caps["player"].Type != pluginsdk.TypeMediaPlayer || !caps["model"].Diagnostic {
 		t.Error("types")
 	}
-	opts := caps["channel"].Attributes["options"].([]string)
-	if len(opts) != 2 || opts[0] != "1" { // sorted by preset
-		t.Errorf("channel options %v", opts)
+	pa := caps["player"].Attributes
+	if got := strings.Join(pa["supported_commands"].([]string), ","); got != "mute,play_media,send_key" {
+		t.Errorf("supported_commands %s", got)
 	}
-	appOpts := caps["app"].Attributes["options"].([]string)
-	if appOpts[0] != "org.web/B" { // sorted by label: Browser before Netflix
-		t.Errorf("app options %v", appOpts)
+	if _, ok := pa["source_list"]; ok {
+		t.Error("source_list without old API")
+	}
+	ml := pa["media_list"].([]mediaEntry)
+	if len(ml) != 4 || ml[0] != (mediaEntry{"1", "Das Erste", "channel"}) || ml[1].ID != "2" || ml[2].Kind != "app" || ml[2].ID != "org.web/B" {
+		t.Errorf("media_list %v", ml)
+	}
+	keys := pa["keys"].([]string)
+	if keys[0] != "home" || len(keys) != len(remoteKeys) {
+		t.Errorf("keys %v", keys)
 	}
 	styles := caps["ambilight_style"].Attributes["options"].([]string)
 	if len(styles) != 3 || styles[0] != "FOLLOW_VIDEO/STANDARD" || styles[2] != "LOUNGE" {
@@ -217,17 +224,23 @@ func TestCommands(t *testing.T) {
 	if f.vol["current"].(float64) != 30 {
 		t.Errorf("volume %v", f.vol)
 	}
-	if s := out.st(id + "/player"); s.json != `{"on":true,"volume":50}` {
+	if s := out.st(id + "/player"); s.json != `{"media_title":"ZDF","muted":false,"on":true,"volume":50}` {
 		t.Errorf("state not refreshed: %+v", s)
 	}
 	if err := do("player", "set_volume", map[string]any{"value": 101.0}); codeOf(err) != "invalid_args" {
 		t.Errorf("%v", err)
 	}
-	if err := do("mute", "turn_on", nil); err != nil || f.vol["muted"] != true {
+	if err := do("player", "mute", map[string]any{"muted": true}); err != nil || f.vol["muted"] != true {
 		t.Errorf("%v %v", err, f.vol)
 	}
-	if err := do("mute", "toggle", nil); err != nil || f.vol["muted"] != false {
+	if s := out.st(id + "/player"); s.json != `{"media_title":"ZDF","muted":true,"on":true,"volume":50}` {
+		t.Errorf("muted not reported: %+v", s)
+	}
+	if err := do("player", "mute", map[string]any{"muted": false}); err != nil || f.vol["muted"] != false {
 		t.Errorf("%v %v", err, f.vol)
+	}
+	if err := do("player", "mute", map[string]any{"muted": "yes"}); codeOf(err) != "invalid_args" {
+		t.Errorf("%v", err)
 	}
 	if err := do("player", "turn_off", nil); err != nil {
 		t.Fatal(err)
@@ -241,16 +254,22 @@ func TestCommands(t *testing.T) {
 	if err := do("player", "turn_on", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := do("channel", "select_option", map[string]any{"option": "1"}); err != nil || f.channel != 1 {
+	if err := do("player", "play_media", map[string]any{"id": "1", "kind": "channel"}); err != nil || f.channel != 1 {
 		t.Errorf("%v %d", err, f.channel)
 	}
-	if err := do("channel", "select_option", map[string]any{"option": "99"}); codeOf(err) != "invalid_args" {
+	if err := do("player", "play_media", map[string]any{"id": "2"}); err != nil || f.channel != 2 {
+		t.Errorf("%v %d", err, f.channel)
+	}
+	if err := do("player", "play_media", map[string]any{"id": "99"}); codeOf(err) != "invalid_args" {
 		t.Errorf("%v", err)
 	}
-	if err := do("app", "select_option", map[string]any{"option": "com.netflix/Main"}); err != nil {
+	if err := do("player", "play_media", map[string]any{"id": "1", "kind": "app"}); codeOf(err) != "invalid_args" {
+		t.Errorf("kind not respected: %v", err)
+	}
+	if err := do("player", "play_media", map[string]any{"id": "com.netflix/Main", "kind": "app"}); err != nil {
 		t.Fatal(err)
 	}
-	if s := out.st(id + "/nowplaying"); s.json != `{"value":"Netflix"}` {
+	if s := out.st(id + "/player"); !strings.Contains(s.json, `"media_title":"Netflix"`) {
 		t.Errorf("%+v", s)
 	}
 	if err := do("ambilight", "turn_on", nil); err != nil || f.ambi != "On" {
@@ -259,17 +278,19 @@ func TestCommands(t *testing.T) {
 	if err := do("ambilight_style", "select_option", map[string]any{"option": "FOLLOW_VIDEO/VIVID"}); err != nil || f.style["menuSetting"] != "VIVID" {
 		t.Errorf("%v %v", err, f.style)
 	}
-	if err := do("key_home", "press", nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := do("key_channel_dn", "press", nil); err != nil {
-		t.Fatal(err)
+	for _, k := range []string{"home", "channel_down"} {
+		if err := do("player", "send_key", map[string]any{"key": k}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, keys := f.state(); strings.Join(keys, ",") != "Home,ChannelStepDown" {
 		t.Errorf("keys %v", keys)
 	}
-	if err := do("key_home", "toggle", nil); codeOf(err) != "invalid_args" {
+	if err := do("player", "send_key", map[string]any{"key": "format"}); codeOf(err) != "invalid_args" {
 		t.Errorf("%v", err)
+	}
+	if err := do("player", "select_source", map[string]any{"source": "HDMI 1"}); codeOf(err) != "invalid_args" {
+		t.Errorf("select_source without sources: %v", err)
 	}
 	if err := h.Command(ctx, "tv-unknown/player", "play", nil); codeOf(err) != "invalid_args" {
 		t.Errorf("%v", err)
@@ -291,7 +312,7 @@ func TestOfflineAndRecovery(t *testing.T) {
 	if s := out.st(id + "/online"); s.json != `{"on":false}` || s.avail != pluginsdk.Available {
 		t.Errorf("online %+v", s)
 	}
-	if err := h.Command(ctx, id+"/key_home", "press", nil); !errors.Is(err, pluginsdk.ErrUnavailable) && codeOf(err) != "unavailable" {
+	if err := h.Command(ctx, id+"/player", "send_key", map[string]any{"key": "home"}); !errors.Is(err, pluginsdk.ErrUnavailable) && codeOf(err) != "unavailable" {
 		t.Errorf("%v", err)
 	}
 	n := 0
@@ -443,7 +464,7 @@ func TestConfig(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	if text("en", "mute") != "Mute" || text("de", "mute") != "Stumm" || text("fr", "mute") != "Stumm" || text("en-US", "player") != "TV" {
+	if text("en", "ambilight_style") != "Ambilight style" || text("de", "online") != "Erreichbar" || text("fr", "online") != "Erreichbar" || text("en-US", "player") != "TV" {
 		t.Error("names")
 	}
 	for k, v := range capNames {
@@ -453,5 +474,17 @@ func TestNames(t *testing.T) {
 	}
 	if styleLabel("de", "FOLLOW_VIDEO/STANDARD") != "Video folgen – Standard" || styleLabel("en", "FOLLOW_VIDEO/VIVID") != "Follow video – Vivid" {
 		t.Errorf("%s | %s", styleLabel("de", "FOLLOW_VIDEO/STANDARD"), styleLabel("en", "FOLLOW_VIDEO/VIVID"))
+	}
+}
+
+func TestMediaListCap(t *testing.T) {
+	var l lists
+	for i := 0; i < 150; i++ {
+		l.channels = append(l.channels, option{ID: strconv.Itoa(i), Label: "C"})
+		l.apps = append(l.apps, appEntry{ID: "a" + strconv.Itoa(i), Label: "A"})
+	}
+	ml := mediaList(l)
+	if len(ml) != maxMedia || ml[149].Kind != "channel" || ml[150].Kind != "app" || ml[199].ID != "a49" {
+		t.Errorf("len %d, %v %v", len(ml), ml[149], ml[150])
 	}
 }

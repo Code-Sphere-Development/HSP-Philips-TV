@@ -114,22 +114,6 @@ func (h *handler) run(ctx context.Context, rt *tvRT, key, name string, args map[
 	switch key {
 	case "player":
 		return h.runPlayer(ctx, rt, name, args)
-	case "mute":
-		v, err := h.volumeNow(ctx, rt)
-		if err != nil {
-			return err
-		}
-		var mute bool
-		switch name {
-		case "turn_on":
-			mute = true
-		case "turn_off":
-		case "toggle":
-			mute = !v.muted
-		default:
-			return pluginsdk.Errorf("invalid_args", "unknown command")
-		}
-		return mapErr(c.post(ctx, "audio/volume", map[string]any{"current": v.cur, "muted": mute}, nil))
 	case "ambilight":
 		var power string
 		switch name {
@@ -152,7 +136,7 @@ func (h *handler) run(ctx context.Context, rt *tvRT, key, name string, args map[
 			return pluginsdk.Errorf("invalid_args", "unknown command")
 		}
 		return mapErr(c.post(ctx, "ambilight/power", map[string]string{"power": power}, nil))
-	case "source", "channel", "app", "ambilight_style":
+	case "ambilight_style":
 		if name != "select_option" {
 			return pluginsdk.Errorf("invalid_args", "unknown command")
 		}
@@ -161,16 +145,8 @@ func (h *handler) run(ctx context.Context, rt *tvRT, key, name string, args map[
 			return err
 		}
 		return h.runSelect(ctx, rt, key, opt)
-	case "nowplaying", "online", "model", "software", "api":
+	case "online", "model", "software", "api":
 		return pluginsdk.Errorf("invalid_args", "capability takes no commands")
-	}
-	for _, k := range keyButtons {
-		if k.key == key {
-			if name != "press" {
-				return pluginsdk.Errorf("invalid_args", "capability takes only the command press")
-			}
-			return h.key(ctx, rt, k.jskey)
-		}
 	}
 	return pluginsdk.Errorf("invalid_args", "unknown capability")
 }
@@ -202,6 +178,40 @@ func (h *handler) runPlayer(ctx context.Context, rt *tvRT, name string, args map
 		return h.key(ctx, rt, "Next")
 	case "previous":
 		return h.key(ctx, rt, "Previous")
+	case "mute":
+		m, ok := args["muted"].(bool)
+		if !ok {
+			return pluginsdk.Errorf("invalid_args", "muted must be true or false")
+		}
+		v, err := h.volumeNow(ctx, rt)
+		if err != nil {
+			return err
+		}
+		return mapErr(c.post(ctx, "audio/volume", map[string]any{"current": v.cur, "muted": m}, nil))
+	case "select_source":
+		src, err := strArg(args, "source")
+		if err != nil {
+			return err
+		}
+		return h.runSelect(ctx, rt, "source", src)
+	case "play_media":
+		id, err := strArg(args, "id")
+		if err != nil {
+			return err
+		}
+		kind, _ := args["kind"].(string)
+		return h.runPlay(ctx, rt, id, kind)
+	case "send_key":
+		k, err := strArg(args, "key")
+		if err != nil {
+			return err
+		}
+		for _, rk := range remoteKeys {
+			if rk.name == k {
+				return h.key(ctx, rt, rk.jskey)
+			}
+		}
+		return pluginsdk.Errorf("invalid_args", "unknown key")
 	case "set_volume":
 		p, ok := args["value"].(float64)
 		if !ok || p < 0 || p > 100 {
@@ -232,10 +242,20 @@ func (h *handler) runSelect(ctx context.Context, rt *tvRT, key, opt string) erro
 	c := rt.c
 	switch key {
 	case "source":
-		if !has(l.sources) {
+		id := ""
+		for _, s := range l.sources { // the name offered in source_list; an id works too
+			if s.Label == opt {
+				id = s.ID
+				break
+			}
+		}
+		if id == "" && has(l.sources) {
+			id = opt
+		}
+		if id == "" {
 			return pluginsdk.Errorf("invalid_args", "unknown source")
 		}
-		return mapErr(c.post(ctx, "sources/current", map[string]string{"id": opt}, nil))
+		return mapErr(c.post(ctx, "sources/current", map[string]string{"id": id}, nil))
 	case "channel":
 		if !has(l.channels) {
 			return pluginsdk.Errorf("invalid_args", "unknown channel")
@@ -268,4 +288,23 @@ func (h *handler) runSelect(ctx context.Context, rt *tvRT, key, opt string) erro
 		return mapErr(c.post(ctx, "ambilight/currentconfiguration", cfg, nil))
 	}
 	return pluginsdk.Errorf("invalid_args", "unknown capability")
+}
+
+// runPlay switches to a channel or starts an app of media_list. kind narrows
+// the search; without it channels come first, as in the list.
+func (h *handler) runPlay(ctx context.Context, rt *tvRT, id, kind string) error {
+	h.mu.Lock()
+	l := rt.lists
+	h.mu.Unlock()
+	listed := map[string]bool{}
+	for _, m := range mediaList(l) {
+		listed[m.Kind+"\x00"+m.ID] = true // only what media_list offers (capped)
+	}
+	switch {
+	case (kind == "" || kind == "channel") && listed["channel\x00"+id]:
+		return h.runSelect(ctx, rt, "channel", id)
+	case (kind == "" || kind == "app") && listed["app\x00"+id]:
+		return h.runSelect(ctx, rt, "app", id)
+	}
+	return pluginsdk.Errorf("invalid_args", "unknown channel or app")
 }

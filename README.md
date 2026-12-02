@@ -6,14 +6,12 @@ Plugin für [HomeSphere](https://github.com/Code-Sphere-Development/HomeSphere):
 
 Pro Fernseher entsteht ein Gerät mit:
 
-- **Fernseher** (Media-Player): Ein/Aus (Standby), Lautstärke 0–100 %, Play, Pause, Weiter, Zurück
-- **Stumm** (Schalter)
-- **Quelle** (Auswahl, nur ältere API mit `/sources`)
-- **Sender** (Auswahl aus der Senderliste des Fernsehers) und **App** (Auswahl aus der App-Liste, startet die App)
-- **Läuft gerade** (Sendername bzw. App/Quelle)
+- **Fernseher** (Media-Player): Ein/Aus (Standby), Lautstärke 0–100 %, Stumm (`mute`), Play, Pause, Weiter, Zurück. Der Zustand meldet `muted`, `media_title` (Sender, App bzw. Quelle) und bei der älteren API `source`.
+  - **Quelle** (`select_source`, `source_list`): nur ältere API mit `/sources`
+  - **Sender und Apps** (`play_media`, `media_list`): erst die Sender (nach Preset), dann die Apps (nach Name), zusammen höchstens 200 Einträge; Sender schalten um, Apps werden gestartet
+  - **Fernbedienung** (`send_key`, `keys`): home, back, select, up, down, left, right, menu, play_pause, volume_up, volume_down, channel_up, channel_down sowie die Zusatztasten info und source (Quellenmenü)
 - **Ambilight** (Schalter) und **Ambilight-Stil** (Auswahl aus den vom Fernseher gemeldeten Stilen), sofern unterstützt
 - **Erreichbar** (Konnektivität)
-- Tasten als Buttons: Home, Zurück, OK, Hoch/Runter/Links/Rechts, Optionen, Info, Quellenmenü, Sender +/−
 - Diagnose (standardmäßig deaktiviert): Modell, Softwareversion, API-Version
 
 Mehrere Fernseher sind möglich (höchstens 20). Ist ein Fernseher nicht erreichbar (aus, im Tiefschlaf), sind seine Fähigkeiten „nicht verfügbar“ (Grund: keine Antwort); im Log steht eine Zeile je Zustandswechsel. Befehle lesen den Zustand sofort und nach 2 s noch einmal neu.
@@ -39,10 +37,11 @@ Geprüft (Tests gegen Fakes, ohne echten Fernseher): Digest-Anmeldung (RFC-2617-
 **Nicht gegen einen echten Fernseher getestet.** Die Endpunkte, Tastennamen (`Play`, `Pause`, `Next`, `CursorUp`, `ChannelStepUp` …) und Antwortformate stammen aus der öffentlichen Beschreibung der API und dem Open-Source-Projekt `ha-philipsjs` (MIT, nur zum Verständnis gelesen). Annahmen:
 
 - Einschalten aus dem Standby klappt nur, wenn der Fernseher das Netzwerk im Standby offen hält („Über WLAN/LAN einschalten“). Im Tiefschlaf antwortet er nicht und lässt sich nicht einschalten.
-- Android-TVs bieten keine Quellenliste über die API (HDMI läuft dort über Intents); dort gibt es keine Quellen-Auswahl, nur die Taste „Quellenmenü“. Auch „Läuft gerade“ zeigt bei HDMI-Eingängen den zuletzt gewählten Sender.
+- Android-TVs bieten keine Quellenliste über die API (HDMI läuft dort über Intents); dort gibt es keine Quellen-Auswahl, nur die Taste `source` („Quellenmenü“). Auch `media_title` zeigt bei HDMI-Eingängen den zuletzt gewählten Sender.
 - Sendernamen/Apps werden alle 10 Minuten neu gelesen.
 - Ältere API (v1): kein Powerstate – „Ein“ ist erreichbar, Ausschalten sendet die Standby-Taste, Einschalten ist nicht möglich; kein Ambilight, keine Apps.
-- Die Mediensteuerung des Kerns kennt weder Stumm, Quelle noch Sender; sie sind deshalb eigene Fähigkeiten (Schalter bzw. Auswahl).
+- Benötigt HomeSphere ab v0.8.3 (Media-Player-Befehle `mute`, `select_source`, `play_media`, `send_key`); ältere Kerne bieten sie nicht an.
+- Die Tasten play_pause, volume_up und volume_down (`PlayPause`, `VolumeUp`, `VolumeDown`) sind wie die übrigen Tastennamen aus der API-Beschreibung abgeleitet, nicht am Gerät geprüft.
 
 ## Docker
 

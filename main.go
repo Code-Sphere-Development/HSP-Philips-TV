@@ -188,13 +188,18 @@ func (h *handler) sortedRTs() []*tvRT {
 
 // --- device model ---------------------------------------------------------------
 
-// keyButtons are the remote keys offered as buttons: capability key, JointSpace key.
-var keyButtons = []struct{ key, jskey string }{
-	{"key_home", "Home"}, {"key_back", "Back"}, {"key_confirm", "Confirm"},
-	{"key_up", "CursorUp"}, {"key_down", "CursorDown"}, {"key_left", "CursorLeft"}, {"key_right", "CursorRight"},
-	{"key_options", "Options"}, {"key_info", "Info"}, {"key_source", "Source"},
-	{"key_channel_up", "ChannelStepUp"}, {"key_channel_dn", "ChannelStepDown"},
+// remoteKeys are the key names of send_key (core names first, then extras)
+// and the JointSpace key each one presses.
+var remoteKeys = []struct{ name, jskey string }{
+	{"home", "Home"}, {"back", "Back"}, {"select", "Confirm"},
+	{"up", "CursorUp"}, {"down", "CursorDown"}, {"left", "CursorLeft"}, {"right", "CursorRight"},
+	{"menu", "Options"}, {"play_pause", "PlayPause"}, {"volume_up", "VolumeUp"}, {"volume_down", "VolumeDown"},
+	{"channel_up", "ChannelStepUp"}, {"channel_down", "ChannelStepDown"},
+	{"info", "Info"}, {"source", "Source"},
 }
+
+// maxMedia is the most entries of media_list the core takes.
+const maxMedia = 200
 
 func capID(rt *tvRT, key string) string { return rt.rec.ID + "/" + key }
 
@@ -208,6 +213,64 @@ func selectAttrs(o []option, label func(option) string) map[string]any {
 	return map[string]any{"options": ids, "value_labels": labels}
 }
 
+// mediaEntry is one entry of media_list.
+type mediaEntry struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+}
+
+// mediaList is the channels followed by the apps, at most maxMedia in all.
+func mediaList(l lists) []mediaEntry {
+	out := make([]mediaEntry, 0, min(maxMedia, len(l.channels)+len(l.apps)))
+	for _, c := range l.channels {
+		if len(out) < maxMedia {
+			out = append(out, mediaEntry{ID: c.ID, Name: c.Label, Kind: "channel"})
+		}
+	}
+	for _, a := range l.apps {
+		if len(out) < maxMedia {
+			out = append(out, mediaEntry{ID: a.ID, Name: a.Label, Kind: "app"})
+		}
+	}
+	return out
+}
+
+// sourceNames are the labels of the sources, each once.
+func sourceNames(src []option) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(src))
+	for _, s := range src {
+		if !seen[s.Label] {
+			seen[s.Label] = true
+			out = append(out, s.Label)
+		}
+	}
+	return out
+}
+
+// playerAttrs are the attributes of the player: what it can be told to do and
+// the lists to choose from.
+func playerAttrs(f features, l lists) map[string]any {
+	cmds := []string{"mute"}
+	attrs := map[string]any{}
+	if f.Sources && len(l.sources) > 0 {
+		cmds = append(cmds, "select_source")
+		attrs["source_list"] = sourceNames(l.sources)
+	}
+	if ml := mediaList(l); (f.Channels || f.Apps) && len(ml) > 0 {
+		cmds = append(cmds, "play_media")
+		attrs["media_list"] = ml
+	}
+	cmds = append(cmds, "send_key")
+	keys := make([]string, len(remoteKeys))
+	for i, k := range remoteKeys {
+		keys[i] = k.name
+	}
+	attrs["supported_commands"], attrs["keys"] = cmds, keys
+	return attrs
+}
+
 // device is the device with all its capabilities. The optional ones follow
 // what the TV was seen to offer (kept in the store), so they do not come and
 // go with the TV's power state. The caller holds h.mu.
@@ -215,27 +278,9 @@ func (h *handler) device(rt *tvRT) pluginsdk.Device {
 	id, loc, f := rt.rec.ID, h.locale, rt.rec.Features
 	name := func(k string) string { return text(loc, k) }
 	caps := []pluginsdk.Capability{
-		{ExternalID: id + "/player", Key: "player", Name: name("player"), Type: pluginsdk.TypeMediaPlayer, ConfirmsState: true},
-		{ExternalID: id + "/mute", Key: "mute", Name: name("mute"), Type: pluginsdk.TypeSwitch, ConfirmsState: true},
+		{ExternalID: id + "/player", Key: "player", Name: name("player"), Type: pluginsdk.TypeMediaPlayer, ConfirmsState: true,
+			Attributes: playerAttrs(f, rt.lists)},
 	}
-	same := func(o option) string { return o.Label }
-	if f.Sources {
-		caps = append(caps, pluginsdk.Capability{ExternalID: id + "/source", Key: "source", Name: name("source"), Type: pluginsdk.TypeSelect,
-			Attributes: selectAttrs(rt.lists.sources, same)})
-	}
-	if f.Channels {
-		caps = append(caps, pluginsdk.Capability{ExternalID: id + "/channel", Key: "channel", Name: name("channel"), Type: pluginsdk.TypeSelect,
-			Attributes: selectAttrs(rt.lists.channels, same)})
-	}
-	if f.Apps {
-		apps := make([]option, len(rt.lists.apps))
-		for i, a := range rt.lists.apps {
-			apps[i] = option{ID: a.ID, Label: a.Label}
-		}
-		caps = append(caps, pluginsdk.Capability{ExternalID: id + "/app", Key: "app", Name: name("app"), Type: pluginsdk.TypeSelect,
-			Attributes: selectAttrs(apps, same)})
-	}
-	caps = append(caps, pluginsdk.Capability{ExternalID: id + "/nowplaying", Key: "nowplaying", Name: name("nowplaying"), Type: pluginsdk.TypeSensor})
 	if f.Ambilight {
 		caps = append(caps, pluginsdk.Capability{ExternalID: id + "/ambilight", Key: "ambilight", Name: name("ambilight"), Type: pluginsdk.TypeSwitch, ConfirmsState: true})
 	}
@@ -244,9 +289,6 @@ func (h *handler) device(rt *tvRT) pluginsdk.Device {
 			Attributes: selectAttrs(rt.lists.styles, func(o option) string { return styleLabel(loc, o.ID) })})
 	}
 	caps = append(caps, pluginsdk.Capability{ExternalID: id + "/online", Key: "online", Name: name("online"), Type: pluginsdk.TypeBinarySensor, DisplayHint: "connectivity"})
-	for _, k := range keyButtons {
-		caps = append(caps, pluginsdk.Capability{ExternalID: id + "/" + k.key, Key: k.key, Name: name(k.key), Type: pluginsdk.TypeButton})
-	}
 	caps = append(caps,
 		pluginsdk.Capability{ExternalID: id + "/model", Key: "model", Name: name("model"), Type: pluginsdk.TypeSensor, Diagnostic: true},
 		pluginsdk.Capability{ExternalID: id + "/software", Key: "software", Name: name("software"), Type: pluginsdk.TypeSensor, Diagnostic: true},

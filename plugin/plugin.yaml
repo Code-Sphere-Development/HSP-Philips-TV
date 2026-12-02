@@ -1,0 +1,32 @@
+id: philipstv
+name: {de: Philips TV, en: Philips TV}
+version: 0.1.0
+protocol: 1
+executable: plugin-philipstv   # built by `make build` (go build .)
+config_schema: schema.json
+translations: i18n
+ui:
+  pages:   # admin-only; the core serves the script only to users who may see the page
+    - id: philipstv
+      title: {de: Philips TV, en: Philips TV}
+      icon: "mdi:television"
+      element: philipstv-page
+      script: ui/philipstv-page.js
+      min: admin
+    - id: add   # opened inside the "Gerät hinzufügen" dialog, not listed next to the overview
+      title: {de: Philips-Fernseher hinzufügen, en: Add a Philips TV}
+      icon: "mdi:television"
+      element: philipstv-add-page
+      script: ui/philipstv-page.js
+      min: admin
+  add_device:   # the entry in the central "Gerät hinzufügen" dialog
+    page: add
+    title: {de: Philips-Fernseher hinzufügen, en: Add a Philips TV}
+    description: {de: Fernseher im Netzwerk suchen und mit dem PIN koppeln, der auf dem Bildschirm erscheint – ohne eine IP-Adresse eingeben zu müssen, en: Search the network for TVs and pair with the PIN shown on the screen – without having to enter an IP address}
+    icon: "mdi:television"
+  actions:   # all admin-only: they list, pair and remove TVs and search the network
+    - {id: list, min: admin}
+    - {id: discover, min: admin}   # SSDP search on the private IPv4 networks
+    - {id: pair_start, min: admin}   # the TV shows a PIN
+    - {id: pair_confirm, min: admin}   # the PIN is used for this call only
+    - {id: remove, min: admin}
